@@ -1,3 +1,4 @@
+#!/usr/bin/python3
 # Author: Jan Kessler
 # License: AGPL-3.0
 
@@ -12,6 +13,30 @@ import logging
 logging.basicConfig(level=logging.ERROR)
 logger = logging.getLogger()
 
+
+def sanitize_chats(main_conn, debug=False):
+    """
+    Sanitizes the chat table by replacing '\\u0020' with '\\u0000' in the chat column.
+
+    :param main_conn: Connection to the main database
+    :param debug: If True, executes SELECT instead of UPDATE and prints results
+    """
+    if not debug:
+        query = """
+            UPDATE chat
+            SET chat = REPLACE(chat::TEXT, '\\u0000', '\\u0020')::JSONB
+            WHERE chat::TEXT LIKE '%\\u0000%'
+        """
+    else:
+        query = """
+            SELECT id FROM chat
+            WHERE chat::TEXT LIKE '%\\u0000%'
+        """
+    with main_conn.cursor() as cur:
+        cur.execute(query)
+        if debug:
+            logger.debug(cur.fetchall())
+        logger.info(f"Sanitized {cur.rowcount} chats")
 
 def find_referenced_files(main_conn):
     """
@@ -268,6 +293,7 @@ def main():
     parser.add_argument('--dry-run', action='store_true', default=False)
     parser.add_argument('--verbose', action='store_true', default=False)
     parser.add_argument('--debug', action='store_true', default=False)
+    parser.add_argument('--sanitize', action='store_true', default=False)
     args = parser.parse_args()
 
     if args.verbose:
@@ -280,20 +306,24 @@ def main():
     vector_conn = psycopg.connect(args.vector_db_url)
 
     try:
-        # Step 1: Cleanup old chats
+        # Step 1: Sanitize chats
+        if args.sanitize:
+            sanitize_chats(main_conn, args.debug)
+
+        # Step 2: Cleanup old chats
         cleanup_chats(main_conn, args.keep_days, args.debug)
 
-        # Step 2: Delete unused files from DB
+        # Step 3: Delete unused files from DB
         referenced_files = find_referenced_files(main_conn)
         unused_files = find_unused_files_db(main_conn, referenced_files)
         cleanup_files_db(main_conn, unused_files, args.debug)
 
-        # Step 3: Delete unused collections from vector DB
+        # Step 4: Delete unused collections from vector DB
         referenced_collections = find_referenced_collections(main_conn)
         unused_collections = find_unused_collections(vector_conn, referenced_collections)
         cleanup_collections(vector_conn, unused_collections, args.debug)
 
-        # Step 4: Delete unused files from filesystem
+        # Step 5: Delete unused files from filesystem
         referenced_filenames = get_filenames_by_ids(main_conn, referenced_files)
         unused_filenames_fs = find_unused_filenames_fs(referenced_filenames, args.uploads_dir)
         cleanup_files_fs(unused_filenames_fs, args.uploads_dir, args.dry_run)
